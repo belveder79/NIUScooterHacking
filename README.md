@@ -74,6 +74,12 @@ The rest of the issues are minor actually.
 - The WIFI is the most power-hungry part still; one can add a "Wifi Off" as a rule to tasmota on boot-up, but that makes the ESP32 unavailable once mounted. It's a tradeoff, I rather live with it.
 - I did not find an ESP module accepting the 48V without relays. They are superficial and make the board bulky. Will continue searching...
 
+## Blinker Controller (v3)
+
+A separate ESP32 board with two MOSFET outputs drives left and right blinkers (front and rear) from two handlebar buttons. It runs on the scooter's 12 V rail, again with Tasmota and Berry, and uses the ULP to sleep when it isn't used: hold the left button for about 4 s (or leave it alone for 30 min) and it goes to sleep, and a press wakes it again. The [prebuilts](https://github.com/belveder79/NIUScooterHacking/tree/main/prebuilts) folder has an updated firmware based on Tasmota 16.0.0. Besides the standalone patch, it keeps the blinker outputs latched OFF during deep sleep.
+
+Read more about v3 [here](./v3.md): wiring, firmware, Tasmota setup and the [Berry scripts](https://github.com/belveder79/NIUScooterHacking/tree/main/v3).
+
 ## More links to modify the NIU scooters
 
 Here are a few links for modifying the NIU scooters:

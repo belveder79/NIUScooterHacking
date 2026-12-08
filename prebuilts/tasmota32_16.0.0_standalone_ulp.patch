@@ -1,0 +1,156 @@
+diff --git a/tasmota/tasmota_support/support_esp32.ino b/tasmota/tasmota_support/support_esp32.ino
+index e0021397e..78233bff0 100644
+--- a/tasmota/tasmota_support/support_esp32.ino
++++ b/tasmota/tasmota_support/support_esp32.ino
+@@ -1043,9 +1043,12 @@ extern "C" void ARDUINO_ISR_ATTR __pinMode(uint8_t pin, uint8_t mode);
+ extern "C" void ARDUINO_ISR_ATTR pinMode(uint8_t pin, uint8_t mode) {
+   gpio_reset_pin((gpio_num_t)pin);
+   __pinMode(pin, mode);
+-#ifdef CONFIG_IDF_TARGET_ESP32C3
+-  // See GpioForceHoldRelay() below
++#if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(USE_BERRY_ULP)
++  // See GpioForceHoldRelay() below and UlpHoldRelaysOff() in xdrv_52_3_berry_ulp.ino
+   static uint64_t pin_hold_mask = 0;
++#if defined(USE_BERRY_ULP) && !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP
++  if (!pin_hold_mask) { gpio_deep_sleep_hold_dis(); }  // Undo deep sleep pad hold of previous sleep
++#endif
+   if (!bitRead(pin_hold_mask, pin)) {
+     bitSet(pin_hold_mask, pin);
+     gpio_hold_dis((gpio_num_t)pin);    // Allow state change
+diff --git a/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino b/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
+index 2b90083a4..feb1f2f31 100644
+--- a/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
++++ b/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
+@@ -564,7 +564,11 @@ String AddWebCommand(const char* command, const char* arg, const char* dflt) {
+ /*-------------------------------------------------------------------------------------------*/
+ 
+ static bool WifiIsInManagerMode(void) {
++#ifdef USE_STANDALONE_AP
++  return false;                    // Standalone AP: always serve the full admin GUI, never the WiFi manager pages
++#else
+   return (HTTP_MANAGER == Web.state || HTTP_MANAGER_RESET_ONLY == Web.state);
++#endif  // USE_STANDALONE_AP
+ }
+ 
+ /*-------------------------------------------------------------------------------------------*/
+@@ -680,10 +684,14 @@ void StartWebserver(int type) {
+       XdrvXsnsCall(FUNC_WEB_ADD_HANDLER);
+ #endif  // Not FIRMWARE_MINIMAL
+ 
++#ifdef USE_STANDALONE_AP
++      Web.initial_config = true;   // Keeps Wifi.config_counter topped up so the soft AP never times out / restarts
++#else
+       if (!Web.initial_config) {
+         Web.initial_config = (!strlen(SettingsText(SET_STASSID1)) && !strlen(SettingsText(SET_STASSID2)));
+         if (Web.initial_config) { AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_HTTP "Blank Device - Initial Configuration")); }
+       }
++#endif  // USE_STANDALONE_AP
+     }
+     Web.reset_web_log_flag = false;
+ 
+@@ -752,7 +760,12 @@ void WifiManagerBegin(bool reset_only) {
+   DnsServer->setErrorReplyCode(DNSReplyCode::NoError);
+   DnsServer->start(DNS_PORT, "*", WiFi.softAPIP());
+ 
++#ifdef USE_STANDALONE_AP
++  Web.state = HTTP_OFF;            // Force (re)start of the webserver in admin mode on the AP interface
++  StartWebserver((reset_only ? HTTP_MANAGER_RESET_ONLY : HTTP_ADMIN));
++#else
+   StartWebserver((reset_only ? HTTP_MANAGER_RESET_ONLY : HTTP_MANAGER));
++#endif  // USE_STANDALONE_AP
+ }
+ 
+ /*-------------------------------------------------------------------------------------------*/
+@@ -794,6 +807,12 @@ bool HttpCheckPriviledgedAccess(bool autorequestauth = true) {
+       if ((referer.indexOf(hostname) == 7) || (referer.indexOf(WiFi.localIP().toString()) == 7)) {
+         return true;
+       }
++#ifdef USE_STANDALONE_AP
++      // WifiIsInManagerMode() is always false in standalone mode, so accept pages served via the soft AP address
++      if ((static_cast<uint32_t>(WiFi.softAPIP()) != 0) && (referer.indexOf(WiFi.softAPIP().toString()) == 7)) {
++        return true;
++      }
++#endif  // USE_STANDALONE_AP
+ //#if defined(ESP32) && CONFIG_IDF_TARGET_ESP32 && defined(USE_ETHERNET)
+ #if defined(ESP32) && defined(USE_ETHERNET)
+       hostname = EthernetHostname();
+diff --git a/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino b/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino
+index 63c13e807..78de57cb5 100644
+--- a/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino
++++ b/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino
+@@ -42,6 +42,24 @@
+ 
+ #include "sdkconfig.h"
+ 
++// Drive all relays to their OFF level and latch the pads so they cannot float
++// (and switch loads on) while in deep sleep. Released again by the pinMode()
++// override in support_esp32.ino on the next boot.
++static void UlpHoldRelaysOff(void) {
++  bool held = false;
++  for (uint32_t i = 0; i < MAX_RELAYS; i++) {
++    if (PinUsed(GPIO_REL1, i)) {
++      uint32_t pin = Pin(GPIO_REL1, i);
++      digitalWrite(pin, bitRead(TasmotaGlobal.rel_inverted, i) ? 1 : 0);
++      gpio_hold_en((gpio_num_t)pin);
++      held = true;
++    }
++  }
++#if !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP
++  if (held) { gpio_deep_sleep_hold_en(); }  // Needed for digital (non RTC) pads like GPIO16 on ESP32
++#endif
++}
++
+ extern "C" {
+   // start the ULP program - always from offset 0 (optional: pass entry)
+   // The first 32 bits must be a JMP instruction to the start of the program
+@@ -160,6 +178,7 @@ extern "C" {
+       esp_sleep_enable_timer_wakeup(wake_up_s * 1000000ULL);    
+     }
+     esp_sleep_enable_ulp_wakeup();
++    UlpHoldRelaysOff();
+     esp_deep_sleep_start();
+   }
+ 
+diff --git a/tasmota/user_config_override.h b/tasmota/user_config_override.h
+new file mode 100644
+index 000000000..3d54f09fe
+--- /dev/null
++++ b/tasmota/user_config_override.h
+@@ -0,0 +1,37 @@
++/*
++  user_config_override.h - Standalone soft-AP build of stock Tasmota v16.0.0
++
++  Always-on soft AP serving the full web GUI at http://192.168.4.1 (SSID = device hostname).
++  Based on https://github.com/arendst/Tasmota/discussions/13362 (philfleck / pkkrusty / belveder79).
++
++  NOTE: the compiled defaults below only apply to fresh settings: flash the factory image
++        (erase) or run "Reset 1" after flashing an OTA image over an existing config.
++*/
++
++#ifndef _USER_CONFIG_OVERRIDE_H_
++#define _USER_CONFIG_OVERRIDE_H_
++
++#define USE_STANDALONE_AP                          // Keep WiFi manager soft AP up forever, serve admin GUI
++
++#undef  WIFI_CONFIG_TOOL
++#define WIFI_CONFIG_TOOL       WIFI_MANAGER        // [WifiConfig] Start soft AP when no/unreachable STA network
++
++#undef  WIFI_SCAN_AT_RESTART
++#define WIFI_SCAN_AT_RESTART   false               // [SetOption56]
++
++#undef  WIFI_SCAN_REGULARLY
++#define WIFI_SCAN_REGULARLY    false               // [SetOption57]
++
++#undef  MQTT_USE
++#define MQTT_USE               false               // [SetOption3] No broker in standalone use
++
++// Soft AP passphrase: "" = open network (anyone in range gets full admin access).
++// For WPA2 set 8..63 chars, e.g.  #define WIFI_AP_PASSPHRASE "change-me-123"
++#undef  WIFI_AP_PASSPHRASE
++#define WIFI_AP_PASSPHRASE     ""
++
++#ifdef ESP32
++  #define USE_BERRY_ULP                            // Berry ULP module for deep sleep with button wake (+4.9k)
++#endif
++
++#endif  // _USER_CONFIG_OVERRIDE_H_
