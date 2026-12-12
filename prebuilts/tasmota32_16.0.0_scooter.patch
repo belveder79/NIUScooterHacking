@@ -1,0 +1,348 @@
+diff --git a/lib/libesp32/berry_tasmota/src/be_ULP_lib.c b/lib/libesp32/berry_tasmota/src/be_ULP_lib.c
+index 3bd874330..18bdfa48d 100644
+--- a/lib/libesp32/berry_tasmota/src/be_ULP_lib.c
++++ b/lib/libesp32/berry_tasmota/src/be_ULP_lib.c
+@@ -29,6 +29,9 @@ BE_FUNC_CTYPE_DECLARE(be_ULP_adc_config, "i", "@iii");
+ extern void be_ULP_sleep(int32_t wake_up_s);
+ BE_FUNC_CTYPE_DECLARE(be_ULP_sleep, "", "[i]");   // optional int arg
+ 
++extern void be_ULP_sleep_pin(struct bvm *vm, int32_t pin, int32_t level, int32_t wake_up_s);
++BE_FUNC_CTYPE_DECLARE(be_ULP_sleep_pin, "", "@ii[i]");   // pin, level, optional timer in s
++
+ extern void be_ULP_load(struct bvm *vm, const uint8_t *buf, size_t size);
+ BE_FUNC_CTYPE_DECLARE(be_ULP_load, "", "@(bytes)~");   // pass: 1/ vm, 2/ bytes point, 3/ bytes size
+ 
+@@ -41,6 +44,7 @@ module ULP (scope: global) {
+   gpio_init,    ctype_func(be_ULP_gpio_init)
+   wake_period,  ctype_func(be_ULP_wake_up_period)
+   sleep,        ctype_func(be_ULP_sleep)
++  sleep_pin,    ctype_func(be_ULP_sleep_pin)
+   adc_config,   ctype_func(be_ULP_adc_config)
+ }
+ @const_object_info_end */
+diff --git a/tasmota/tasmota_support/support_esp32.ino b/tasmota/tasmota_support/support_esp32.ino
+index e0021397e..78233bff0 100644
+--- a/tasmota/tasmota_support/support_esp32.ino
++++ b/tasmota/tasmota_support/support_esp32.ino
+@@ -1043,9 +1043,12 @@ extern "C" void ARDUINO_ISR_ATTR __pinMode(uint8_t pin, uint8_t mode);
+ extern "C" void ARDUINO_ISR_ATTR pinMode(uint8_t pin, uint8_t mode) {
+   gpio_reset_pin((gpio_num_t)pin);
+   __pinMode(pin, mode);
+-#ifdef CONFIG_IDF_TARGET_ESP32C3
+-  // See GpioForceHoldRelay() below
++#if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(USE_BERRY_ULP)
++  // See GpioForceHoldRelay() below and UlpHoldRelaysOff() in xdrv_52_3_berry_ulp.ino
+   static uint64_t pin_hold_mask = 0;
++#if defined(USE_BERRY_ULP) && !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP
++  if (!pin_hold_mask) { gpio_deep_sleep_hold_dis(); }  // Undo deep sleep pad hold of previous sleep
++#endif
+   if (!bitRead(pin_hold_mask, pin)) {
+     bitSet(pin_hold_mask, pin);
+     gpio_hold_dis((gpio_num_t)pin);    // Allow state change
+diff --git a/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino b/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
+index 2b90083a4..feb1f2f31 100644
+--- a/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
++++ b/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
+@@ -564,7 +564,11 @@ String AddWebCommand(const char* command, const char* arg, const char* dflt) {
+ /*-------------------------------------------------------------------------------------------*/
+ 
+ static bool WifiIsInManagerMode(void) {
++#ifdef USE_STANDALONE_AP
++  return false;                    // Standalone AP: always serve the full admin GUI, never the WiFi manager pages
++#else
+   return (HTTP_MANAGER == Web.state || HTTP_MANAGER_RESET_ONLY == Web.state);
++#endif  // USE_STANDALONE_AP
+ }
+ 
+ /*-------------------------------------------------------------------------------------------*/
+@@ -680,10 +684,14 @@ void StartWebserver(int type) {
+       XdrvXsnsCall(FUNC_WEB_ADD_HANDLER);
+ #endif  // Not FIRMWARE_MINIMAL
+ 
++#ifdef USE_STANDALONE_AP
++      Web.initial_config = true;   // Keeps Wifi.config_counter topped up so the soft AP never times out / restarts
++#else
+       if (!Web.initial_config) {
+         Web.initial_config = (!strlen(SettingsText(SET_STASSID1)) && !strlen(SettingsText(SET_STASSID2)));
+         if (Web.initial_config) { AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_HTTP "Blank Device - Initial Configuration")); }
+       }
++#endif  // USE_STANDALONE_AP
+     }
+     Web.reset_web_log_flag = false;
+ 
+@@ -752,7 +760,12 @@ void WifiManagerBegin(bool reset_only) {
+   DnsServer->setErrorReplyCode(DNSReplyCode::NoError);
+   DnsServer->start(DNS_PORT, "*", WiFi.softAPIP());
+ 
++#ifdef USE_STANDALONE_AP
++  Web.state = HTTP_OFF;            // Force (re)start of the webserver in admin mode on the AP interface
++  StartWebserver((reset_only ? HTTP_MANAGER_RESET_ONLY : HTTP_ADMIN));
++#else
+   StartWebserver((reset_only ? HTTP_MANAGER_RESET_ONLY : HTTP_MANAGER));
++#endif  // USE_STANDALONE_AP
+ }
+ 
+ /*-------------------------------------------------------------------------------------------*/
+@@ -794,6 +807,12 @@ bool HttpCheckPriviledgedAccess(bool autorequestauth = true) {
+       if ((referer.indexOf(hostname) == 7) || (referer.indexOf(WiFi.localIP().toString()) == 7)) {
+         return true;
+       }
++#ifdef USE_STANDALONE_AP
++      // WifiIsInManagerMode() is always false in standalone mode, so accept pages served via the soft AP address
++      if ((static_cast<uint32_t>(WiFi.softAPIP()) != 0) && (referer.indexOf(WiFi.softAPIP().toString()) == 7)) {
++        return true;
++      }
++#endif  // USE_STANDALONE_AP
+ //#if defined(ESP32) && CONFIG_IDF_TARGET_ESP32 && defined(USE_ETHERNET)
+ #if defined(ESP32) && defined(USE_ETHERNET)
+       hostname = EthernetHostname();
+diff --git a/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino b/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino
+index 63c13e807..5ea3b7881 100644
+--- a/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino
++++ b/tasmota/tasmota_xdrv_driver/xdrv_52_3_berry_ulp.ino
+@@ -42,6 +42,24 @@
+ 
+ #include "sdkconfig.h"
+ 
++// Drive all relays to their OFF level and latch the pads so they cannot float
++// (and switch loads on) while in deep sleep. Released again by the pinMode()
++// override in support_esp32.ino on the next boot.
++static void UlpHoldRelaysOff(void) {
++  bool held = false;
++  for (uint32_t i = 0; i < MAX_RELAYS; i++) {
++    if (PinUsed(GPIO_REL1, i)) {
++      uint32_t pin = Pin(GPIO_REL1, i);
++      digitalWrite(pin, bitRead(TasmotaGlobal.rel_inverted, i) ? 1 : 0);
++      gpio_hold_en((gpio_num_t)pin);
++      held = true;
++    }
++  }
++#if !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP
++  if (held) { gpio_deep_sleep_hold_en(); }  // Needed for digital (non RTC) pads like GPIO16 on ESP32
++#endif
++}
++
+ extern "C" {
+   // start the ULP program - always from offset 0 (optional: pass entry)
+   // The first 32 bits must be a JMP instruction to the start of the program
+@@ -160,9 +178,51 @@ extern "C" {
+       esp_sleep_enable_timer_wakeup(wake_up_s * 1000000ULL);    
+     }
+     esp_sleep_enable_ulp_wakeup();
++    UlpHoldRelaysOff();
+     esp_deep_sleep_start();
+   }
+ 
++  // `ULP.sleep_pin(pin:int, level:int [, wake time in seconds:int]) -> nil`
++  //
++  // Deep sleep until an RTC capable GPIO is at `level` (0 or 1), handled by the
++  // RTC hardware (ext0), so the wake is immediate and needs no ULP program.
++  // The pin gets the opposite pull (pull-down when waiting for high) so it cannot
++  // float. If the pin is already at `level`, the chip wakes again right away.
++  // A running ULP program is stopped. After the wake, pinMode() / gpio.pin_mode()
++  // returns the pin to normal GPIO use.
++  void be_ULP_sleep_pin(struct bvm *vm, int32_t pin, int32_t level, int32_t wake_up_s) {
++#if SOC_PM_SUPPORT_EXT0_WAKEUP
++    gpio_num_t gpio = (gpio_num_t)pin;
++    if (!rtc_gpio_is_valid_gpio(gpio)) {
++      be_raisef(vm, "value_error", "ULP: GPIO%i cannot wake from deep sleep", pin);
++    }
++    AddLog(LOG_LEVEL_INFO, PSTR("ULP: Enter sleep mode, wake on GPIO%i %s"), pin, level ? "high" : "low");
++    WifiShutdown();
++    RtcSettingsSave();
++    RtcRebootReset();
++
++    ulp_timer_stop();                         // no ULP program needed
++    if (wake_up_s > 0) {
++      AddLog(LOG_LEVEL_INFO, PSTR("ULP: will wake up in %u seconds."), wake_up_s);
++      esp_sleep_enable_timer_wakeup(wake_up_s * 1000000ULL);
++    }
++    rtc_gpio_init(gpio);
++    rtc_gpio_set_direction(gpio, RTC_GPIO_MODE_INPUT_ONLY);
++    if (level) {
++      rtc_gpio_pullup_dis(gpio);
++      rtc_gpio_pulldown_en(gpio);
++    } else {
++      rtc_gpio_pulldown_dis(gpio);
++      rtc_gpio_pullup_en(gpio);
++    }
++    esp_sleep_enable_ext0_wakeup(gpio, level ? 1 : 0);   // keeps the RTC peripherals (and the pull) powered
++    UlpHoldRelaysOff();
++    esp_deep_sleep_start();
++#else
++    be_raisef(vm, "unsupported_error", "ULP: no ext0 wake on this SoC");
++#endif
++  }
++
+ } //extern "C"
+ 
+ #endif //CONFIG_IDF_TARGET_ESP32 .. S2 .. S3
+diff --git a/tasmota/user_config_override.h b/tasmota/user_config_override.h
+new file mode 100644
+index 000000000..836257e5f
+--- /dev/null
++++ b/tasmota/user_config_override.h
+@@ -0,0 +1,163 @@
++/*
++  user_config_override.h - Standalone soft-AP build of stock Tasmota v16.0.0
++
++  Always-on soft AP serving the full web GUI at http://192.168.4.1 (SSID = device hostname).
++  Based on https://github.com/arendst/Tasmota/discussions/13362 (philfleck / pkkrusty / belveder79).
++
++  NOTE: the compiled defaults below only apply to fresh settings: flash the factory image
++        (erase) or run "Reset 1" after flashing an OTA image over an existing config.
++*/
++
++#ifndef _USER_CONFIG_OVERRIDE_H_
++#define _USER_CONFIG_OVERRIDE_H_
++
++#define USE_STANDALONE_AP                          // Keep WiFi manager soft AP up forever, serve admin GUI
++
++#undef  WIFI_CONFIG_TOOL
++#define WIFI_CONFIG_TOOL       WIFI_MANAGER        // [WifiConfig] Start soft AP when no/unreachable STA network
++
++#undef  WIFI_SCAN_AT_RESTART
++#define WIFI_SCAN_AT_RESTART   false               // [SetOption56]
++
++#undef  WIFI_SCAN_REGULARLY
++#define WIFI_SCAN_REGULARLY    false               // [SetOption57]
++
++#undef  MQTT_USE
++#define MQTT_USE               false               // [SetOption3] No broker in standalone use
++
++// Soft AP passphrase: "" = open network (anyone in range gets full admin access).
++// For WPA2 set 8..63 chars, e.g.  #define WIFI_AP_PASSPHRASE "change-me-123"
++#undef  WIFI_AP_PASSPHRASE
++#define WIFI_AP_PASSPHRASE     ""
++
++#ifdef ESP32
++  #define USE_BERRY_ULP                            // Berry ULP module for deep sleep with button wake (+4.9k)
++#endif
++
++
++/*********************************************************************************************\
++ * Scooter build (env tasmota32-scooter, -DFIRMWARE_SCOOTER)
++ *
++ * Only what the two scooter boards use: web GUI + soft AP, OTA over http, Berry with
++ * gpio/serial/wire/persist/ULP, I2C (INA228 via Berry), relays, buttons, LED, ESP32 temp.
++ * No sensor drivers: none of them may probe the INA228 at 0x40.
++ * FIRMWARE_SCOOTER is unknown to tasmota_configurations_ESP32.h, so on top of
++ * my_user_config.h nothing is added; here we take out what it enables by default.
++ * Partition layout unchanged (app 2880k / fs 320k), so OTA from the current build works.
++\*********************************************************************************************/
++#ifdef FIRMWARE_SCOOTER
++  #undef  CODE_IMAGE_STR
++  #define CODE_IMAGE_STR "scooter"
++  // network / integrations
++  #undef USE_DOMOTICZ
++  #undef USE_TASMOTA_DISCOVERY
++  #undef USE_DISCOVERY
++  #undef USE_EMULATION_HUE
++  #undef USE_EMULATION_WEMO
++  #undef USE_KNX
++  #undef USE_KNX_WEB_MENU
++  #undef USE_IMPROV
++  #undef USE_ENHANCED_GUI_WIFI_SCAN
++  #undef USE_DEVICE_GROUPS
++  #undef USE_DEVICE_GROUPS_SEND
++  #undef USE_NETWORK_LIGHT_SCHEMES
++  #undef USE_INFLUXDB
++  #undef USE_SENDMAIL
++  #undef USE_ETHERNET
++  #undef USE_MATTER_DEVICE
++  #undef USE_AUTOCONF
++  #undef USE_EXTENSION_MANAGER
++  #undef USE_GPIO_VIEWER
++  // TLS for MQTT and Berry extras
++  #undef USE_MQTT_TLS
++  #undef USE_MQTT_TLS_ECDSA
++  #undef USE_MQTT_CLIENT_CERT
++  #undef  USE_TLS
++  #define USE_TLS                          // BearSSL stays: Berry's crypto module does not build without it
++  // USE_WEBCLIENT_HTTPS stays: without it Tasmota falls back to the Arduino HTTPUpdate
++  // path, which does not link with this framework (mbedtls SHA-512 missing)
++  #undef USE_BERRY_CRYPTO_AES_GCM
++  #undef USE_BERRY_CRYPTO_SHA256
++  #undef USE_BERRY_CRYPTO_HMAC_SHA256
++  #undef USE_BERRY_TCPSERVER
++  // scheduling / rules (Berry does it)
++  #undef USE_TIMERS
++  #undef USE_TIMERS_WEB
++  #undef USE_SUNRISE
++  #undef USE_RULES
++  #undef USE_DEEPSLEEP                     // we sleep through Berry ULP
++  // lights and dimmers
++  #undef USE_LIGHT
++  #undef USE_WS2812
++  #undef USE_MY92X1
++  #undef USE_SM16716
++  #undef USE_SM2135
++  #undef USE_SM2335
++  #undef USE_BP1658CJ
++  #undef USE_BP5758D
++  #undef USE_SONOFF_L1
++  #undef USE_ELECTRIQ_MOODL
++  #undef USE_LIGHT_PALETTE
++  #undef USE_LIGHT_VIRTUAL_CT
++  #undef USE_DGR_LIGHT_SEQUENCE
++  #undef USE_PWM_DIMMER
++  #undef USE_PWM_DIMMER_REMOTE
++  #undef USE_AC_ZERO_CROSS_DIMMER
++  #undef USE_SHUTTER
++  #undef USE_EXS_DIMMER
++  #undef USE_SHELLY_DIMMER
++  #undef USE_ARMTRONIX_DIMMERS
++  #undef USE_PS_16_DZ
++  // device specific drivers
++  #undef USE_SONOFF_RF
++  #undef USE_RF_FLASH
++  #undef USE_SONOFF_SC
++  #undef USE_SONOFF_IFAN
++  #undef USE_SONOFF_D1
++  #undef USE_TUYA_MCU
++  #undef USE_TUYA_TIME
++  #undef USE_ARILUX_RF
++  #undef USE_BUZZER
++  #undef USE_COUNTER
++  #undef USE_ADC
++  #undef USE_SERIAL_BRIDGE
++  #undef USE_ZIGBEE_ZNP
++  #undef USE_ZBBRIDGE_TLS
++  #undef USE_IR_REMOTE
++  #undef USE_IR_RECEIVE
++  #undef USE_DHT
++  #undef USE_SDCARD
++  // energy monitoring
++  #undef USE_ENERGY_SENSOR
++  #undef USE_ENERGY_MARGIN_DETECTION
++  #undef USE_ENERGY_POWER_LIMIT
++  #undef USE_ENERGY_DUMMY
++  #undef USE_HLW8012
++  #undef USE_CSE7766
++  #undef USE_CSE7761
++  #undef USE_PZEM004T
++  #undef USE_PZEM_AC
++  #undef USE_PZEM_DC
++  #undef USE_MCP39F501
++  #undef USE_BL09XX
++  #undef USE_ADE7953
++  // I2C sensors and displays (I2C itself stays for Berry wire)
++  #undef USE_APDS9960_GESTURE
++  #undef USE_APDS9960_PROXIMITY
++  #undef USE_APDS9960_COLOR
++  #undef USE_VEML6070_SHOW_RAW
++  #undef USE_DISPLAY_MODES1TO5
++  #undef USE_DISPLAY_LCD
++  #undef USE_DISPLAY_MATRIX
++  #undef USE_DISPLAY_SEVENSEG
++  // audio
++  #undef USE_I2S
++  #undef USE_I2S_AUDIO
++  #undef USE_I2S_MIC
++  #undef USE_SHINE
++  #undef USE_I2S_AUDIO_BERRY
++  #undef USE_I2S_AAC
++  #undef USE_I2S_OPUS
++#endif  // FIRMWARE_SCOOTER
++
++#endif  // _USER_CONFIG_OVERRIDE_H_
