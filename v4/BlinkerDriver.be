@@ -1,5 +1,5 @@
 # Blinker driver for the e-scooter (Tasmota 16, Berry)
-# Button1 (GPIO32) = left -> Relay1 (GPIO14), Button2 (GPIO33) = right -> Relay2 (GPIO16)
+# Button1 (GPIO33) = left -> Relay1 (GPIO14), Button2 (GPIO25) = right -> Relay2 (GPIO16)
 # Press a side: it flashes 10 times (about 9 s). Same side again: off at once.
 # Other side while flashing: switches over.
 # Needs SetOption73 1, otherwise Tasmota also toggles the relay on every press.

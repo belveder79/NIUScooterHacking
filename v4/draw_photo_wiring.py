@@ -307,21 +307,27 @@ for p, s_, y in ((hall, "motor hall", ctl_pt(0, 905)[1]), (rear, "rear light", c
 tag(ctl_pt(150, 330), "motor phases → hub motor", BLK, "mm", sz=22)
 
 # ---------------------------------------------------------------- buttons (handlebar)
-# button -> 1k -> junction (10k to 3V3, 100n to GND) -> GPIO32 (left) / GPIO33 (right)
-g32, g33 = hole("RO", 4), hole("RI", 5)
+# button -> 1k -> junction (10k to 3V3, 100n to GND) -> GPIO33 (left) / GPIO25 (right)
+# GPIO32 is not used: its pad is dead on this board
+g32, g33, g25 = hole("RO", 4), hole("RI", 5), hole("RO", 5)
 LX32, LX33 = hole("RI", 1)[0] - 52, hole("RI", 1)[0] - 34      # lanes left of the right header
 Y33, Y_GN, Y32 = 330, 430, 530                                   # right button, GND rail, left button
 Y_V1, Y_V2 = 250, 610                                            # 3V3 rails
 SWX = 1540                                                       # buttons (right of the 3V3 riser)
 J33, J32 = 1880, 1840                                            # junctions
 gnd_p4 = bpt(P4X["GND2"], ROWY[10])
-# GPIO33 (inner): straight out to the left, up the lane
-wire([g33, (LX33, g33[1]), (LX33, Y33), (SWX, Y33)], OR)
-# GPIO32 (outer): leave downwards between rows 3/4, pass the inner column, up the lane
-y_ex = g32[1] + PITCH / 2
-wire([g32, (g32[0], y_ex), (LX32, y_ex), (LX32, Y32), (SWX, Y32)], BL)
-ring(g32, BL)
-ring(g33, OR)
+# GPIO25 (outer, right button): leave upwards between rows 5/6, pass the inner column, up the inner lane
+y_ex = g25[1] - PITCH / 2
+wire([g25, (g25[0], y_ex), (LX33, y_ex), (LX33, Y33), (SWX, Y33)], OR)
+# GPIO33 (inner, left button): straight out to the left, up the outer lane
+wire([g33, (LX32, g33[1]), (LX32, Y32), (SWX, Y32)], BL)
+ring(g25, OR)
+ring(g33, BL)
+# dead GPIO32 pad
+gx, gy = g32
+for dx in (-1, 1):
+    d.line([(gx - 13, gy - 13 * dx), (gx + 13, gy + 13 * dx)], fill="white", width=9)
+    d.line([(gx - 13, gy - 13 * dx), (gx + 13, gy + 13 * dx)], fill=RD, width=5)
 resistor((J33 - 40, Y33), (SWX + 120, Y33), OR, "1k")
 resistor((J32 - 40, Y32), (SWX + 120, Y32), BL, "1k", side="b")
 # 3V3 from the left header top hole: up, branch to the lower rail, on up to the upper rail
@@ -352,8 +358,9 @@ switch((SWX, Y_GN), (SWX, Y32), BL, "left button", above=False)
 jdot((SWX, Y_GN), BLK)
 # labels at the right header
 lx = LX32 - 30
-tag((lx, g33[1]), "GPIO33 right button", OR, "rm", sz=21)
-tag((lx, g32[1] + 6), "GPIO32 left button", BL, "rm", sz=21)
+tag((lx, g25[1] - 24), "GPIO25 right button", OR, "rm", sz=21)
+tag((lx, g33[1] + 14), "GPIO33 left button", BL, "rm", sz=21)
+tag((lx, g32[1] + 18), "GPIO32 dead pad, not used", RD, "rm", sz=21)
 tag((lx, hole("RI", 6)[1] - 4), "GPIO26 ← TX · GPIO27 → RX", PU, "rm", sz=21)
 tag((lx, hole("RI", 3)[1] + 8), "GPIO35 ← yellow · GPIO34 ← green", DGRN, "rm", sz=21)
 tag((hole("RO", 10)[0] + 40, hole("RO", 10)[1] - 34), "GND", BLK, "lm", sz=21)

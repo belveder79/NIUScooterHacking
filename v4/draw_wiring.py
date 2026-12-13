@@ -94,8 +94,8 @@ def run():
         pins_r = {"34": 9.4, "35": 8.0, "26": 5.0, "27": 4.0, "G": 3.0}
         for p, y in pins_r.items():
             text((X1 - 0.15, y), "GND" if p == "G" else f"GPIO{p}", size=8, ha="right")
-        text((X0 + 0.15, 8.5), "GPIO32", size=8, ha="left")
-        text((X0 + 0.15, 5.0), "GPIO33", size=8, ha="left")
+        text((X0 + 0.15, 8.5), "GPIO33", size=8, ha="left")   # left button
+        text((X0 + 0.15, 5.0), "GPIO25", size=8, ha="left")   # right button (GPIO32 pad is dead)
         text((13.0, 0.35), "21", size=8, va="bottom")
         text((14.2, 0.35), "22", size=8, va="bottom")
         text((19.0, 0.35), "VIN+", size=8, va="bottom")
@@ -239,7 +239,7 @@ def run():
         for i, (c, s) in enumerate((
                 (HV, "battery 40-54 V"), (GND, "GND / pack minus"),
                 (P12, "+12 V isolated"), (LFT, "left blinkers − → OUT1−"),
-                (RGT, "right blinkers − → OUT2−"), (SIG, "buttons → GPIO32/33"),
+                (RGT, "right blinkers − → OUT2−"), (SIG, "buttons → GPIO33 (L) / GPIO25 (R)"),
                 (COM, "battery COM 38400 8E1"), (I2C, "I2C (INA228)"),
                 (V33, "3.3 V pull-ups (board)"))):
             y = ly - 0.8 * (i + 1)
