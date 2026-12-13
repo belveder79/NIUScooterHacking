@@ -268,13 +268,16 @@ v33_r = hole("RO", 1)
 Y_Y, Y_G = CY + ctrl.height + 40, CY + ctrl.height + 250     # yellow, green
 Y_R = (Y_Y + Y_G) / 2                                        # 3V3 rail between them
 XCG, XCY = 2480, 2530
-# 5-pin connector, top to bottom: black GND, green, yellow (middle), red, blue
-d_g, d_y = ctl_pt(474, 779), ctl_pt(474, 803)
+# 5-pin connector, top to bottom: blue, red, yellow (middle), green, black GND
+d_y, d_g = ctl_pt(474, 803), ctl_pt(474, 828)
 JX_Y, JX_G = 3000, 2950
 g35_enter = hole("RI", 4)[1] - PITCH / 2
-to_hole(d_y, XCY, "RI", 4, DYEL, via=[(dash[0] + 70, d_y[1]), (dash[0] + 70, Y_Y)], enter=g35_enter)
-to_hole(d_g, XCG, "RO", 3, DGRN, via=[(dash[0] + 105, d_g[1]), (dash[0] + 105, Y_G)])
-for (px, py), c in ((ctl_pt(474, 755), BLK), (d_g, DGRN), (d_y, DYEL), (ctl_pt(474, 828), RD), (ctl_pt(474, 855), BL)):
+x_y, x_g = dash[0] + 105, dash[0] + 70
+to_hole(d_y, XCY, "RI", 4, DYEL, via=[(x_y, d_y[1]), (x_y, Y_Y)], enter=g35_enter)
+wire([d_g, (x_g, d_g[1])], DGRN)
+hop_v(x_g, d_g[1], Y_G, DGRN, [Y_Y])                      # green jumps over the yellow channel
+to_hole((x_g, Y_G), XCG, "RO", 3, DGRN)
+for (px, py), c in ((ctl_pt(474, 755), BL), (ctl_pt(474, 779), RD), (d_y, DYEL), (d_g, DGRN), (ctl_pt(474, 855), BLK)):
     d.ellipse((px - 7, py - 7, px + 7, py + 7), fill=c, outline="white", width=2)
 # 3V3 from the right header's bottom hole along the rail, hopping over the green channel
 wire([v33_r, (v33_r[0], Y_R)], PK)
@@ -295,7 +298,7 @@ tag((2720, Y_R - 30), "3.3 V for the pull-ups", PK, "mm", sz=20)
 # labels at the controller
 tag((com[0] - 40, com[1] - 140), "battery serial: GND, T2 = TX, R2 = RX", PU, "rm", sz=22)
 d.line([(com[0] - 40, com[1] - 140), (com[0] - 10, com[1] - 48)], fill=PU, width=3)
-tag((dash[0] + 150, dash[1] - 210), "dashboard serial (top→bottom: black, green, yellow, red, blue): tap green + yellow only", DGRN, "mm", sz=22)
+tag((dash[0] + 150, dash[1] - 210), "dashboard serial (top→bottom: blue, red, yellow, green, black GND): tap green + yellow only", DGRN, "mm", sz=22)
 d.line([(dash[0] + 40, dash[1] - 190), (dash[0] + 10, dash[1] - 48)], fill=DGRN, width=3)
 for p, s_, y in ((hall, "motor hall", ctl_pt(0, 905)[1]), (rear, "rear light", ctl_pt(0, 1010)[1])):
     x = ctl_pt(130, 0)[0]
